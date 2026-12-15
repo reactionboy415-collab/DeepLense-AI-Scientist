@@ -101,6 +101,8 @@ class DeepLensBackend:
                 lens.set_instrument("Euclid")
                 lens.make_source_light_mag()
                 lens.simple_sim_2()
+                # Fix upstream bug: simple_sim_2 doubles model flux and ignores noise
+                lens.image_real = lens.image_model + lens.poisson
             elif config.model_config_name == SimModelConfig.MODEL_III:
                 # set_instrument('hst') no-ops upstream; configure the band
                 # directly (F160W + Gaussian PSF, mirroring the euclid branch).
@@ -111,6 +113,8 @@ class DeepLensBackend:
                 ).kwargs_single_band()
                 lens.make_source_light_mag()
                 lens.simple_sim_2()
+                # Fix upstream bug: simple_sim_2 doubles model flux and ignores noise
+                lens.image_real = lens.image_model + lens.poisson
 
             images.append(np.asarray(lens.image_real))
         return images
