@@ -27,7 +27,7 @@ pass. Nothing is mocked.
     .venv/bin/python scripts/run_search_validity.py --mode e3b \\
         --source docs/paper_run.json --data-root ~/GSoC/deeplense_data/model1 \\
         --train-dir train_small --val-dir val --epochs 10 \\
-        --out docs/agent_reliability/e3b_paper_run.json
+        --out e3b_validity_results.json
 """
 
 from __future__ import annotations
@@ -50,7 +50,8 @@ def _rank_label(rank: int | None) -> str:
 
 
 def load_search(path: str) -> dict:
-    d = json.load(open(os.path.expanduser(path)))
+    with open(os.path.expanduser(path)) as fh:
+        d = json.load(fh)
     return d["search"] if "search" in d else d
 
 
@@ -67,11 +68,29 @@ def main() -> int:
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
+    # Input guards
+    if args.epochs < 1:
+        p.error(f"argument --epochs: must be >= 1, got {args.epochs}")
+    if args.seed < 0:
+        p.error(f"argument --seed: must be >= 0, got {args.seed}")
+
+    classes = [c.strip() for c in args.classes.split(",")]
+    if any(not c for c in classes):
+        p.error(f"argument --classes: contains empty values: {args.classes!r}")
+    if len(set(classes)) != len(classes):
+        p.error(f"argument --classes: contains duplicates: {args.classes!r}")
+
+    out_path = os.path.abspath(os.path.expanduser(args.out))
+    forbidden = {"e3b_paper_run.json", "e4_paper_run.json", "e4_expB_pilot.json"}
+    if os.path.basename(out_path) in forbidden and "docs/agent_reliability" in out_path.replace(os.sep, "/"):
+        p.error(f"argument --out: refusing to overwrite committed artifact {args.out}")
+
     from dlens.agents._architecture_search import _params_m
     from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
     from dlens.tools._analysis import compute_analysis
     from dlens.tools._rank_validity import judge_ranks, kendall_tau_b
     from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+    from dlens.tools._training import require_distinct_dirs
 
     sec = load_search(args.source)
     proposed = sec.get("proposed") or sec.get("candidates")
@@ -94,9 +113,11 @@ def main() -> int:
         label = "the recorded shortlist, retrained to full budget"
 
     root = os.path.expanduser(args.data_root)
-    classes = [c.strip() for c in args.classes.split(",") if c.strip()]
-    train_ref = _ref(os.path.join(root, args.train_dir), classes)
-    val_ref = _ref(os.path.join(root, args.val_dir), classes)
+    train_path = os.path.join(root, args.train_dir)
+    val_path = os.path.join(root, args.val_dir)
+    require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+    train_ref = _ref(train_path, classes)
+    val_ref = _ref(val_path, classes)
 
     print(f"=== {args.mode.upper()} — {label} ===")
     print(f"  source {args.source}")
@@ -123,17 +144,19 @@ def main() -> int:
     for c in pick:
         spec = ArchitectureSpec.model_validate({
             "name": c["name"], "family": c["family"], "input_shape": [150, 150],
-            "channels": 1, "num_classes": 3, "depths": c["depths"], "widths": c["widths"],
+            "channels": 1, "num_classes": len(classes), "depths": c["depths"], "widths": c["widths"],
             "physics_informed": False, "rationale": "",
         })
         rank = ranks[spec.name]
         t0 = time.monotonic()
         tr = train_backend.train(train_ref, spec, cfg)
         ir = infer_backend.infer(tr.weights_path, val_ref)
+        val_acc = ir.accuracy
+        if val_acc is None:
+            raise ValueError(f"Missing validation accuracy for {spec.name}.")
         ar = compute_analysis(ir, val_ref.class_names)
         dt = round(time.monotonic() - t0, 1)
         train_acc = float(tr.metrics.get("train_accuracy", float("nan")))
-        val_acc = float(ir.accuracy or float("nan"))
         row = {"name": spec.name, "judge_rank": rank, "params_m": _params_m(spec),
                "train_accuracy": train_acc, "val_accuracy": val_acc,
                "gap": round(train_acc - val_acc, 4), "macro_auc": ar.macro_auc,
