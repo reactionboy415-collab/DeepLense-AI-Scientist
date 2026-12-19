@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from urllib.parse import urlsplit, urlunsplit
 
 try:  # load a local .env if present (used for keys on the shared/API paths)
     from dotenv import load_dotenv
@@ -117,10 +118,25 @@ class ModelSettings:
     def describe(self) -> str:
         """One-line, key-safe summary for logs/demos."""
         key = "set" if self.api_key else "none"
+
+        # Mask credentials and query strings in base_url (key-safe summary).
+        display_url = self.base_url or "-"
+        if self.base_url:
+            try:
+                p = urlsplit(self.base_url)
+                netloc = p.netloc
+                if "@" in netloc:
+                    # Replaces userinfo (everything before the last '@') with '***'
+                    netloc = f"***@{netloc.rsplit('@', 1)[-1]}"
+                query = "***" if p.query else ""
+                display_url = urlunsplit((p.scheme, netloc, p.path, query, p.fragment))
+            except Exception:  # pragma: no cover
+                display_url = "***"
+
         return (
             f"provider={self.provider} model={self.model} "
             f"port={self.port or _DEFAULT_PORT.get(self.provider, '-')} "
-            f"base_url={self.base_url or '-'} api_key={key}"
+            f"base_url={display_url} api_key={key}"
         )
 
 
